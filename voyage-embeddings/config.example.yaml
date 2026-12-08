@@ -3,7 +3,7 @@ plugins:
   enabled: true
   dir: plugins
   store-sources:
-    - https://github.com/amaoworks/cpa-plugins/releases/latest/download/registry.json
+    - https://raw.githubusercontent.com/amaoworks/cpa-plugins/main/registry.json
   configs:
     voyage-embeddings:
       enabled: true

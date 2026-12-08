@@ -9,6 +9,9 @@ permissions:
 
 concurrency: plugin-release-${{ github.ref }}
 
+env:
+  PLUGIN_ID: voyage-embeddings
+
 jobs:
   release:
     runs-on: ubuntu-22.04
@@ -16,24 +19,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ env.PLUGIN_ID }}/go.mod
           cache: false
       - name: Test and package
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]
-          make test package VERSION="$version"
+          make -C "$PLUGIN_ID" test package VERSION="$version"
           python3 - <<'PY'
           import json
           import os
           from pathlib import Path
 
           registry = json.loads(Path("registry.json").read_text())
-          plugin = registry["plugins"][0]
-          plugin["repository"] = os.environ["GITHUB_REPOSITORY"]
+          plugin_id = os.environ["PLUGIN_ID"]
+          plugin = next(entry for entry in registry["plugins"] if entry["id"] == plugin_id)
+          plugin["repository"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}"
           plugin["version"] = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-          Path("dist/registry.json").write_text(json.dumps(registry, indent=2) + "\n")
+          Path(plugin_id, "dist", "registry.json").write_text(json.dumps(registry, indent=2) + "\n")
           PY
       - name: Publish GitHub release
         env:
@@ -44,6 +48,7 @@ jobs:
           fi
           draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
           if [[ "$draft" == true ]]; then
-            gh release upload "$GITHUB_REF_NAME" --clobber dist/*.zip dist/checksums.txt dist/registry.json
+            gh release upload "$GITHUB_REF_NAME" --clobber "$PLUGIN_ID"/dist/*.zip \
+              "$PLUGIN_ID/dist/checksums.txt" "$PLUGIN_ID/dist/registry.json"
             gh release edit "$GITHUB_REF_NAME" --draft=false
           fi

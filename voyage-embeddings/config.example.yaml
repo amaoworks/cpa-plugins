@@ -7,4 +7,7 @@ plugins:
   configs:
     voyage-embeddings:
       enabled: true
-      # api-key can be saved from the Voyage Embeddings plugin settings.
+      # These settings can also be managed in API Connections.
+      # api-key: ""
+      # models: [voyage-4, voyage-4-lite]
+      # connection-disabled: false

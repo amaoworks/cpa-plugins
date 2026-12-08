@@ -59,7 +59,7 @@ func TestConfiguredAPIKeyReload(t *testing.T) {
 		if result.OK != test.valid || (!result.OK && (result.Error == nil || strings.Contains(result.Error.Message, "secret-invalid"))) {
 			t.Fatalf("unexpected %s result: %+v", test.method, result)
 		}
-		_, _, upstreamErr := plugin.embed("callback", "hello", "", func(req httpRequest) (httpResponse, error) {
+		_, _, upstreamErr := plugin.settings().embed("callback", modelID, "hello", "", func(req httpRequest) (httpResponse, error) {
 			if req.Headers.Get("Authorization") != "Bearer "+test.key {
 				t.Fatalf("unexpected key after %s", test.method)
 			}
@@ -68,6 +68,55 @@ func TestConfiguredAPIKeyReload(t *testing.T) {
 		if upstreamErr != nil {
 			t.Fatal(upstreamErr)
 		}
+	}
+}
+
+func TestConfiguredModelsRegisterAndRoute(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "test-key")
+	var plugin voyagePlugin
+	configure := func(config string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string][]byte{"config_yaml": []byte(config)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := plugin.dispatch("plugin.reconfigure", raw, nil); !result.OK {
+			t.Fatal(result.Error)
+		}
+	}
+	configure("models: [voyage-code-4, ' voyage-4-lite ', voyage-code-4, voyage-embed]")
+	registered := func() []map[string]any {
+		result := plugin.dispatch("model.register", nil, nil)
+		return result.Result.(map[string]any)["Models"].([]map[string]any)
+	}
+	if models := registered(); len(models) != 3 || models[0]["ID"] != modelID || models[1]["ID"] != "voyage-code-4" || models[2]["ID"] != "voyage-4-lite" {
+		t.Fatalf("unexpected registered models: %+v", models)
+	}
+	for _, test := range []struct{ requested, upstream string }{
+		{modelID, "voyage-code-4"},
+		{"voyage-4-lite", "voyage-4-lite"},
+	} {
+		route, err := json.Marshal(map[string]string{"RequestedModel": test.requested, "SourceFormat": "openai-response"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := plugin.dispatch("model.route", route, nil); !result.OK || result.Result.(map[string]any)["Handled"] != true {
+			t.Fatalf("route is missing for %s: %+v", test.requested, result)
+		}
+		_, _, upstreamErr := plugin.settings().embed("callback", test.requested, "hello", "", func(req httpRequest) (httpResponse, error) {
+			var body struct{ Model string }
+			if err := json.Unmarshal(req.Body, &body); err != nil || body.Model != test.upstream {
+				t.Fatalf("upstream model for %s = %q, decode error: %v", test.requested, body.Model, err)
+			}
+			return httpResponse{StatusCode: 200, Body: []byte(`{"data":[{"embedding":[0.12]}]}`)}, nil
+		})
+		if upstreamErr != nil {
+			t.Fatal(upstreamErr)
+		}
+	}
+	configure("models: [voyage-code-4]\nconnection-disabled: true")
+	if len(registered()) != 0 || plugin.settings().canServe(modelID) || plugin.settings().canServe("voyage-code-4") {
+		t.Fatal("disabled Voyage connection still serves embeddings")
 	}
 }
 
@@ -158,7 +207,7 @@ func TestEmbeddingsUpstreamErrors(t *testing.T) {
 		{"non-numeric vector", `{"data":[{"embedding":[null]}]}`, 200, 502},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, _, err := plugin.embed("callback", "hello", "", func(httpRequest) (httpResponse, error) {
+			_, _, err := plugin.settings().embed("callback", modelID, "hello", "", func(httpRequest) (httpResponse, error) {
 				return httpResponse{StatusCode: test.code, Body: []byte(test.body), Headers: http.Header{"Retry-After": {"30"}}}, nil
 			})
 			if err == nil || err.HTTPStatus != test.want || strings.Contains(err.Message, "fake-secret") {

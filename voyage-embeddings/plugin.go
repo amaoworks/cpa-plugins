@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,10 +20,23 @@ const (
 	defaultURL   = "https://api.voyageai.com/v1"
 )
 
-var version = "0.1.1"
+var version = "0.1.2"
 
 type voyagePlugin struct {
-	apiKey atomic.Pointer[string]
+	config atomic.Pointer[voyageConfig]
+}
+
+type voyageConfig struct {
+	APIKey   string   `yaml:"api-key"`
+	Models   []string `yaml:"models"`
+	Disabled bool     `yaml:"connection-disabled"`
+}
+
+func (p *voyagePlugin) settings() voyageConfig {
+	if config := p.config.Load(); config != nil {
+		return *config
+	}
+	return voyageConfig{}
 }
 
 type envelope struct {
@@ -85,12 +99,9 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 		}
 		return success(map[string]any{
 			"schema_version": 1,
-			"metadata": map[string]any{
+			"metadata": map[string]string{
 				"Name": "Voyage Embeddings", "Version": version, "Author": "amaoworks",
 				"GitHubRepository": "https://github.com/amaoworks/cpa-plugins",
-				"ConfigFields": []map[string]string{{
-					"Name": "api-key", "Type": "string", "Description": "Voyage AI API key",
-				}},
 			},
 			"capabilities": map[string]any{
 				"model_registrar":         true,
@@ -102,13 +113,21 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 			},
 		})
 	case "model.register":
+		config := p.settings()
+		models := make([]map[string]any, 0, 1+len(config.Models))
+		if !config.Disabled {
+			for _, id := range append([]string{modelID}, config.Models...) {
+				models = append(models, map[string]any{
+					"ID": id, "Object": "model", "OwnedBy": pluginID,
+					"DisplayName": id, "UserDefined": true,
+					"SupportedInputModalities": []string{"text"},
+				})
+			}
+			models[0]["DisplayName"] = "Voyage Embeddings"
+		}
 		return success(map[string]any{
 			"Provider": pluginID,
-			"Models": []map[string]any{{
-				"ID": modelID, "Object": "model", "OwnedBy": pluginID,
-				"DisplayName": "Voyage Embeddings", "UserDefined": true,
-				"SupportedInputModalities": []string{"text"},
-			}},
+			"Models":   models,
 		})
 	case "model.route":
 		var req struct {
@@ -116,7 +135,7 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 			SourceFormat   string
 			Alt            string
 		}
-		if json.Unmarshal(raw, &req) == nil && req.RequestedModel == modelID && responsesFormat(req.SourceFormat) && req.Alt == "" {
+		if json.Unmarshal(raw, &req) == nil && responsesFormat(req.SourceFormat) && req.Alt == "" && p.settings().canServe(req.RequestedModel) {
 			return success(map[string]any{"Handled": true, "TargetKind": "self"})
 		}
 		return success(map[string]bool{"Handled": false})
@@ -133,15 +152,27 @@ func (p *voyagePlugin) configure(raw []byte) *rpcError {
 	var request struct {
 		ConfigYAML []byte `json:"config_yaml"`
 	}
-	var config struct {
-		APIKey string `yaml:"api-key"`
-	}
+	var config voyageConfig
 	if json.Unmarshal(raw, &request) != nil || yaml.Unmarshal(request.ConfigYAML, &config) != nil {
 		return newError(http.StatusBadRequest, "invalid_config", "Invalid Voyage plugin configuration")
 	}
-	key := strings.TrimSpace(config.APIKey)
-	p.apiKey.Store(&key)
+	config.APIKey = strings.TrimSpace(config.APIKey)
+	var models []string
+	seen := map[string]bool{"": true, modelID: true}
+	for _, model := range config.Models {
+		model = strings.TrimSpace(model)
+		if !seen[model] {
+			seen[model] = true
+			models = append(models, model)
+		}
+	}
+	config.Models = models
+	p.config.Store(&config)
 	return nil
+}
+
+func (config voyageConfig) canServe(model string) bool {
+	return !config.Disabled && (model == modelID || slices.Contains(config.Models, model))
 }
 
 func (p *voyagePlugin) execute(raw []byte, stream bool, send sendHTTP) envelope {
@@ -152,14 +183,15 @@ func (p *voyagePlugin) execute(raw []byte, stream bool, send sendHTTP) envelope 
 	if !responsesFormat(req.SourceFormat) || !responsesFormat(req.Format) || hasChatMessages(req.OriginalRequest) {
 		return failure(http.StatusBadRequest, "unsupported_format", "Use /v1/responses for voyage-embed")
 	}
-	if req.Model != modelID {
-		return failure(http.StatusNotFound, "model_not_found", "Use the voyage-embed model")
+	config := p.settings()
+	if !config.canServe(req.Model) {
+		return failure(http.StatusNotFound, "model_not_found", "The requested Voyage model is not configured")
 	}
 	text, inputType, err := embeddingInput(req.Payload)
 	if err != nil {
 		return failure(http.StatusBadRequest, "invalid_input", err.Error())
 	}
-	vector, tokens, embedErr := p.embed(req.HostCallbackID, text, inputType, send)
+	vector, tokens, embedErr := config.embed(req.HostCallbackID, req.Model, text, inputType, send)
 	if embedErr != nil {
 		return envelope{Error: embedErr}
 	}
@@ -187,16 +219,19 @@ func hasChatMessages(raw []byte) bool {
 	return json.Unmarshal(raw, &body) == nil && len(body.Messages) > 0
 }
 
-func (p *voyagePlugin) embed(callbackID, text, inputType string, send sendHTTP) (json.RawMessage, int64, *rpcError) {
-	var key string
-	if configured := p.apiKey.Load(); configured != nil {
-		key = *configured
-	}
+func (config voyageConfig) embed(callbackID, model, text, inputType string, send sendHTTP) (json.RawMessage, int64, *rpcError) {
+	key := config.APIKey
 	if key == "" {
 		key = strings.TrimSpace(os.Getenv("VOYAGE_API_KEY"))
 	}
 	if key == "" {
-		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Enter the Voyage AI API key in the Voyage Embeddings plugin settings")
+		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Enter the Voyage AI API key in API Connections")
+	}
+	if model == modelID {
+		model = envOr("VOYAGE_MODEL", defaultModel)
+		if len(config.Models) > 0 {
+			model = config.Models[0]
+		}
 	}
 	body, _ := json.Marshal(struct {
 		Model      string `json:"model"`
@@ -204,7 +239,7 @@ func (p *voyagePlugin) embed(callbackID, text, inputType string, send sendHTTP) 
 		InputType  string `json:"input_type,omitempty"`
 		Truncation bool   `json:"truncation"`
 	}{
-		Model: envOr("VOYAGE_MODEL", defaultModel), Input: text, InputType: inputType,
+		Model: model, Input: text, InputType: inputType,
 		Truncation: false,
 	})
 	upstream, err := send(httpRequest{

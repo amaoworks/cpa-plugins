@@ -62,6 +62,8 @@ import (
 	"unsafe"
 )
 
+var plugin voyagePlugin
+
 func main() {}
 
 //export cliproxy_plugin_init
@@ -82,7 +84,7 @@ func voyagePluginCall(method *C.char, request *C.uint8_t, length C.size_t, respo
 	if length > 0 {
 		body = C.GoBytes(unsafe.Pointer(request), C.int(length))
 	}
-	out, err := json.Marshal(dispatch(C.GoString(method), body, hostHTTP))
+	out, err := json.Marshal(plugin.dispatch(C.GoString(method), body, hostHTTP))
 	if err != nil {
 		return 1
 	}

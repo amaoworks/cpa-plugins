@@ -1,5 +1,5 @@
 PLUGIN := voyage-embeddings
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 GOOS := $(shell go env GOOS)
 GOARCH := $(shell go env GOARCH)
 LIB_EXT := $(if $(filter windows,$(GOOS)),dll,$(if $(filter darwin,$(GOOS)),dylib,so))

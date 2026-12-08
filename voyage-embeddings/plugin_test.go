@@ -9,6 +9,7 @@ import (
 )
 
 func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
+	var plugin voyagePlugin
 	for _, test := range []struct {
 		request string
 		handled bool
@@ -18,7 +19,7 @@ func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
 		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai"}`, false},
 		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai-response","Alt":"responses/compact"}`, false},
 	} {
-		result := dispatch("model.route", []byte(test.request), nil)
+		result := plugin.dispatch("model.route", []byte(test.request), nil)
 		encoded, err := json.Marshal(result.Result)
 		if err != nil {
 			t.Fatal(err)
@@ -36,7 +37,42 @@ func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
 	}
 }
 
+func TestConfiguredAPIKeyReload(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "env-key")
+	var plugin voyagePlugin
+	for _, test := range []struct {
+		method string
+		config string
+		valid  bool
+		key    string
+	}{
+		{"plugin.register", "api-key: ' panel-key '", true, "panel-key"},
+		{"plugin.reconfigure", "api-key: 'rotated:# key'", true, "rotated:# key"},
+		{"plugin.reconfigure", "api-key: [secret-invalid]", false, "rotated:# key"},
+		{"plugin.reconfigure", "enabled: true", true, "env-key"},
+	} {
+		raw, err := json.Marshal(map[string][]byte{"config_yaml": []byte(test.config)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := plugin.dispatch(test.method, raw, nil)
+		if result.OK != test.valid || (!result.OK && (result.Error == nil || strings.Contains(result.Error.Message, "secret-invalid"))) {
+			t.Fatalf("unexpected %s result: %+v", test.method, result)
+		}
+		_, _, upstreamErr := plugin.embed("callback", "hello", "", func(req httpRequest) (httpResponse, error) {
+			if req.Headers.Get("Authorization") != "Bearer "+test.key {
+				t.Fatalf("unexpected key after %s", test.method)
+			}
+			return httpResponse{StatusCode: 200, Body: []byte(`{"data":[{"embedding":[0.12]}]}`)}, nil
+		})
+		if upstreamErr != nil {
+			t.Fatal(upstreamErr)
+		}
+	}
+}
+
 func TestResponsesExecution(t *testing.T) {
+	var plugin voyagePlugin
 	t.Setenv("VOYAGE_API_KEY", "test-key")
 	t.Setenv("VOYAGE_MODEL", "voyage-test")
 	t.Setenv("VOYAGE_BASE_URL", "https://example.org/v1/")
@@ -63,7 +99,7 @@ func TestResponsesExecution(t *testing.T) {
 		}
 		return httpResponse{StatusCode: 200, Body: []byte(`{"data":[{"embedding":[0.12,-0.04]}],"usage":{"total_tokens":4}}`)}, nil
 	}
-	result := dispatch("executor.execute", raw, upstream)
+	result := plugin.dispatch("executor.execute", raw, upstream)
 	if !result.OK {
 		t.Fatalf("execute: %+v", result.Error)
 	}
@@ -76,7 +112,7 @@ func TestResponsesExecution(t *testing.T) {
 		decoded.Output[0].Content[0].Text != wantText {
 		t.Fatalf("unexpected response: %+v", decoded)
 	}
-	result = dispatch("executor.execute_stream", raw, upstream)
+	result = plugin.dispatch("executor.execute_stream", raw, upstream)
 	if !result.OK {
 		t.Fatalf("execute_stream: %+v", result.Error)
 	}
@@ -109,6 +145,7 @@ func TestResponsesExecution(t *testing.T) {
 }
 
 func TestEmbeddingsUpstreamErrors(t *testing.T) {
+	var plugin voyagePlugin
 	t.Setenv("VOYAGE_API_KEY", "fake-secret")
 	for _, test := range []struct {
 		name string
@@ -121,7 +158,7 @@ func TestEmbeddingsUpstreamErrors(t *testing.T) {
 		{"non-numeric vector", `{"data":[{"embedding":[null]}]}`, 200, 502},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, _, err := embed("callback", "hello", "", func(httpRequest) (httpResponse, error) {
+			_, _, err := plugin.embed("callback", "hello", "", func(httpRequest) (httpResponse, error) {
 				return httpResponse{StatusCode: test.code, Body: []byte(test.body), Headers: http.Header{"Retry-After": {"30"}}}, nil
 			})
 			if err == nil || err.HTTPStatus != test.want || strings.Contains(err.Message, "fake-secret") {

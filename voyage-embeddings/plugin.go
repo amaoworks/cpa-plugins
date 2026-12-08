@@ -7,6 +7,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -16,7 +19,11 @@ const (
 	defaultURL   = "https://api.voyageai.com/v1"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
+
+type voyagePlugin struct {
+	apiKey atomic.Pointer[string]
+}
 
 type envelope struct {
 	OK     bool      `json:"ok"`
@@ -70,14 +77,20 @@ type httpResponse struct {
 
 type sendHTTP func(httpRequest) (httpResponse, error)
 
-func dispatch(method string, raw []byte, send sendHTTP) envelope {
+func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelope {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
+		if err := p.configure(raw); err != nil {
+			return envelope{Error: err}
+		}
 		return success(map[string]any{
 			"schema_version": 1,
-			"metadata": map[string]string{
+			"metadata": map[string]any{
 				"Name": "Voyage Embeddings", "Version": version, "Author": "amaoworks",
 				"GitHubRepository": "https://github.com/amaoworks/cpa-plugins",
+				"ConfigFields": []map[string]string{{
+					"Name": "api-key", "Type": "string", "Description": "Voyage AI API key",
+				}},
 			},
 			"capabilities": map[string]any{
 				"model_registrar":         true,
@@ -110,13 +123,28 @@ func dispatch(method string, raw []byte, send sendHTTP) envelope {
 	case "executor.identifier":
 		return success(map[string]string{"identifier": pluginID})
 	case "executor.execute", "executor.execute_stream":
-		return execute(raw, method == "executor.execute_stream", send)
+		return p.execute(raw, method == "executor.execute_stream", send)
 	default:
 		return failure(http.StatusNotImplemented, "unsupported_method", "Unsupported plugin method")
 	}
 }
 
-func execute(raw []byte, stream bool, send sendHTTP) envelope {
+func (p *voyagePlugin) configure(raw []byte) *rpcError {
+	var request struct {
+		ConfigYAML []byte `json:"config_yaml"`
+	}
+	var config struct {
+		APIKey string `yaml:"api-key"`
+	}
+	if json.Unmarshal(raw, &request) != nil || yaml.Unmarshal(request.ConfigYAML, &config) != nil {
+		return newError(http.StatusBadRequest, "invalid_config", "Invalid Voyage plugin configuration")
+	}
+	key := strings.TrimSpace(config.APIKey)
+	p.apiKey.Store(&key)
+	return nil
+}
+
+func (p *voyagePlugin) execute(raw []byte, stream bool, send sendHTTP) envelope {
 	var req executorRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return failure(http.StatusBadRequest, "invalid_request", "Invalid executor request")
@@ -131,7 +159,7 @@ func execute(raw []byte, stream bool, send sendHTTP) envelope {
 	if err != nil {
 		return failure(http.StatusBadRequest, "invalid_input", err.Error())
 	}
-	vector, tokens, embedErr := embed(req.HostCallbackID, text, inputType, send)
+	vector, tokens, embedErr := p.embed(req.HostCallbackID, text, inputType, send)
 	if embedErr != nil {
 		return envelope{Error: embedErr}
 	}
@@ -159,10 +187,16 @@ func hasChatMessages(raw []byte) bool {
 	return json.Unmarshal(raw, &body) == nil && len(body.Messages) > 0
 }
 
-func embed(callbackID, text, inputType string, send sendHTTP) (json.RawMessage, int64, *rpcError) {
-	key := strings.TrimSpace(os.Getenv("VOYAGE_API_KEY"))
+func (p *voyagePlugin) embed(callbackID, text, inputType string, send sendHTTP) (json.RawMessage, int64, *rpcError) {
+	var key string
+	if configured := p.apiKey.Load(); configured != nil {
+		key = *configured
+	}
 	if key == "" {
-		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Set VOYAGE_API_KEY in the CLIProxyAPI process")
+		key = strings.TrimSpace(os.Getenv("VOYAGE_API_KEY"))
+	}
+	if key == "" {
+		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Enter the Voyage AI API key in the Voyage Embeddings plugin settings")
 	}
 	body, _ := json.Marshal(struct {
 		Model      string `json:"model"`

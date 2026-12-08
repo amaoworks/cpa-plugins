@@ -7,3 +7,4 @@ plugins:
   configs:
     voyage-embeddings:
       enabled: true
+      # api-key can be saved from the Voyage Embeddings plugin settings.

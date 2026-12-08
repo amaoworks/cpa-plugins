@@ -1,0 +1,9 @@
+# Merge these settings into the CLIProxyAPI configuration.
+plugins:
+  enabled: true
+  dir: plugins
+  store-sources:
+    - https://github.com/amaoworks/cpa-plugins/releases/latest/download/registry.json
+  configs:
+    voyage-embeddings:
+      enabled: true

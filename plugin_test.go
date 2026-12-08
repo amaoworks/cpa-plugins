@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
+	for _, test := range []struct {
+		request string
+		handled bool
+	}{
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai-response"}`, true},
+		{`{"RequestedModel":"other","SourceFormat":"openai-response"}`, false},
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai"}`, false},
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai-response","Alt":"responses/compact"}`, false},
+	} {
+		result := dispatch("model.route", []byte(test.request), nil)
+		encoded, err := json.Marshal(result.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var route struct {
+			Handled    bool
+			TargetKind string
+		}
+		if err := json.Unmarshal(encoded, &route); err != nil {
+			t.Fatal(err)
+		}
+		if !result.OK || route.Handled != test.handled || (route.Handled && route.TargetKind != "self") {
+			t.Errorf("route for %s = %+v", test.request, route)
+		}
+	}
+}
+
+func TestResponsesExecution(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "test-key")
+	t.Setenv("VOYAGE_MODEL", "voyage-test")
+	t.Setenv("VOYAGE_BASE_URL", "https://example.org/v1/")
+	request := executorRequest{
+		Model: modelID, Format: "openai-response", SourceFormat: "openai-response", HostCallbackID: "callback",
+		Payload: []byte(`{"metadata":{"voyage_input_type":"query"},"input":[
+			{"role":"user","content":"old input"},
+			{"role":"user","content":[{"type":"input_text","text":"first"},{"type":"input_text","text":"second"}]}
+		]}`),
+	}
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := func(req httpRequest) (httpResponse, error) {
+		t.Helper()
+		if req.Method != http.MethodPost || req.URL != "https://example.org/v1/embeddings" ||
+			req.Headers.Get("Authorization") != "Bearer test-key" || req.HostCallbackID != "callback" {
+			t.Fatal("incorrect Voyage request")
+		}
+		const want = `{"model":"voyage-test","input":"first\nsecond","input_type":"query","truncation":false}`
+		if string(req.Body) != want {
+			t.Fatalf("Voyage request = %s, want %s", req.Body, want)
+		}
+		return httpResponse{StatusCode: 200, Body: []byte(`{"data":[{"embedding":[0.12,-0.04]}],"usage":{"total_tokens":4}}`)}, nil
+	}
+	result := dispatch("executor.execute", raw, upstream)
+	if !result.OK {
+		t.Fatalf("execute: %+v", result.Error)
+	}
+	var decoded response
+	if err := json.Unmarshal(result.Result.(executorResponse).Payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	const wantText = `{"embedding":[0.12,-0.04]}`
+	if decoded.Status != "completed" || decoded.Model != modelID || decoded.Usage.TotalTokens != 4 ||
+		decoded.Output[0].Content[0].Text != wantText {
+		t.Fatalf("unexpected response: %+v", decoded)
+	}
+	result = dispatch("executor.execute_stream", raw, upstream)
+	if !result.OK {
+		t.Fatalf("execute_stream: %+v", result.Error)
+	}
+	chunks := result.Result.(streamResponse).Chunks
+	var delta, completed bool
+	for i, chunk := range chunks {
+		_, body, ok := bytes.Cut(chunk.Payload, []byte("\ndata: "))
+		if !ok || !bytes.HasSuffix(body, []byte("\n\n")) {
+			t.Fatalf("invalid SSE frame: %q", chunk.Payload)
+		}
+		var event struct {
+			Type           string
+			SequenceNumber int `json:"sequence_number"`
+			Delta          string
+			Response       response
+		}
+		if err := json.Unmarshal(body, &event); err != nil || event.SequenceNumber != i {
+			t.Fatalf("invalid event %d: %s, %v", i, body, err)
+		}
+		switch event.Type {
+		case "response.output_text.delta":
+			delta = event.Delta == wantText
+		case "response.completed":
+			completed = i == len(chunks)-1 && event.Response.Output[0].Content[0].Text == wantText
+		}
+	}
+	if !delta || !completed {
+		t.Fatal("stream must contain the vector delta and completed response")
+	}
+}
+
+func TestEmbeddingsUpstreamErrors(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "fake-secret")
+	for _, test := range []struct {
+		name string
+		body string
+		code int
+		want int
+	}{
+		{"rate limit", `{"detail":"fake-secret"}`, 429, 429},
+		{"empty data", `{"data":[]}`, 200, 502},
+		{"non-numeric vector", `{"data":[{"embedding":[null]}]}`, 200, 502},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := embed("callback", "hello", "", func(httpRequest) (httpResponse, error) {
+				return httpResponse{StatusCode: test.code, Body: []byte(test.body), Headers: http.Header{"Retry-After": {"30"}}}, nil
+			})
+			if err == nil || err.HTTPStatus != test.want || strings.Contains(err.Message, "fake-secret") {
+				t.Fatalf("unexpected error: %+v", err)
+			}
+			if test.code == 429 && err.RetryAfterSeconds != 30 {
+				t.Fatal("missing Retry-After hint")
+			}
+		})
+	}
+}
+
+func TestInvalidResponsesInput(t *testing.T) {
+	for _, payload := range []string{
+		`{"input":" "}`,
+		`{"input":"valid","previous_response_id":"resp_123"}`,
+		`{"input":[{"role":"user","content":[{"type":"input_image"}]}]}`,
+		`{"input":"valid","metadata":{"voyage_input_type":"other"}}`,
+	} {
+		if _, _, err := embeddingInput([]byte(payload)); err == nil {
+			t.Errorf("accepted invalid request %s", payload)
+		}
+	}
+}

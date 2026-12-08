@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "voyage-embeddings",
+      "name": "Voyage Embeddings",
+      "description": "Return Voyage AI text embeddings in the OpenAI Responses API format.",
+      "author": "amaoworks",
+      "version": "0.1.0",
+      "repository": "amaoworks/cpa-plugins",
+      "tags": ["voyage", "embeddings", "responses"],
+      "install": { "type": "github-release" }
+    }
+  ]
+}

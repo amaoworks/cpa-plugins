@@ -4,19 +4,21 @@
 
 ## 从仓库源安装
 
-使用支持原生 C ABI 插件的 CLIProxyAPI。验证版本为 `v8.1.18`。Linux 发布包适用于 `amd64` 和 glibc 2.35 或更新版本。
+使用支持原生 C ABI 插件的 CLIProxyAPI。已在 `v8.1.19` 验证插件配置页。Linux 发布包适用于 `amd64` 和 glibc 2.35 或更新版本。
 
 1. 添加[仓库插件商店源](../README.md#插件商店)，或将 [config.example.yaml](config.example.yaml) 合并到 CLIProxyAPI 配置。
 2. 在插件商店安装 **Voyage Embeddings**。商店从清单里的 `repository` 查找最新 GitHub Release，安装对应平台的 ZIP。
-3. 从 `v0.1.2` 起，可以在支持插件连接管理的 CPA 面板中通过「API Connections」配置 Voyage AI 密钥和模型列表。也可以直接填写 [config.example.yaml](config.example.yaml) 中的插件配置。
+3. 插件 `v0.1.3` 起，在 Oh-My-CPA 左侧「插件 → Voyage Embeddings」填写 API 密钥和远端地址，选择或添加模型，测试后保存。可以使用原版 Oh-My-CPA `v0.4.26`。也可以按 [config.example.yaml](config.example.yaml) 手动配置 CPA。
 
 维护自己的 fork 时，同步更新源地址和根目录 `registry.json` 里的 `repository`，再推送 `v` 开头的版本标签触发发布。发布工作流会生成插件 ZIP、`checksums.txt` 和发布用的 `registry.json`。
 
-插件优先使用配置里的 `api-key`，留空时读取 CPA 进程里的 `VOYAGE_API_KEY`。`models` 可填写多个 Voyage 模型名，每个模型都可直接用于请求。`voyage-embed` 会使用列表中的第一个模型。列表为空时使用 `VOYAGE_MODEL`，默认为 `voyage-4`。停用连接会停止注册和处理这些模型。`VOYAGE_BASE_URL` 默认是 `https://api.voyageai.com/v1`。
+插件优先使用配置里的 `api-key` 和 `base-url`，未配置时读取 CPA 进程里的 `VOYAGE_API_KEY` 和 `VOYAGE_BASE_URL`。官方远端地址是 `https://api.voyageai.com/v1`。Voyage 官方 API 未提供模型列表接口，页面预设来自[官方文本嵌入模型文档](https://docs.voyageai.com/docs/embeddings#model-choices)，其他模型名可手填。
+
+`models` 可以配置多个模型，每个模型都可直接用于请求。`voyage-embed` 使用列表中的第一个模型。列表为空时读取 `VOYAGE_MODEL`，默认为 `voyage-4`。停用连接会停止注册和处理这些模型。
 
 ## 本地构建
 
-用 Go 1.24+ 和 C 编译器执行 `make test build`，可在仓库根目录或插件目录运行。构建产物位于 `voyage-embeddings/dist/`。将 `plugins.dir` 指向该目录的绝对路径，或将其中的 `voyage-embeddings.so`（macOS 为 `.dylib`，Windows 为 `.dll`）复制到现有插件目录。CPA 会扫描 `plugins.dir` 及其 `<系统>/<架构>` 子目录中的动态库。打开 `plugins.enabled` 和 `plugins.configs.voyage-embeddings.enabled`，重启 CLIProxyAPI 后在「API Connections」中配置密钥。
+用 Go 1.24+ 和 C 编译器执行 `make test build`，可在仓库根目录或插件目录运行。构建产物位于 `voyage-embeddings/dist/`。将 `plugins.dir` 指向该目录的绝对路径，或将其中的 `voyage-embeddings.so`（macOS 为 `.dylib`，Windows 为 `.dll`）复制到现有插件目录。CPA 会扫描 `plugins.dir` 及其 `<系统>/<架构>` 子目录中的动态库。打开 `plugins.enabled` 和 `plugins.configs.voyage-embeddings.enabled`，配置密钥后重启 CLIProxyAPI。
 
 ## 调用
 

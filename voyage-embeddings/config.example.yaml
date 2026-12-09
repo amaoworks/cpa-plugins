@@ -7,7 +7,8 @@ plugins:
   configs:
     voyage-embeddings:
       enabled: true
-      # These settings can also be managed in API Connections.
+      # Set the Voyage API key here or use VOYAGE_API_KEY.
       # api-key: ""
+      # base-url: https://api.voyageai.com/v1
       # models: [voyage-4, voyage-4-lite]
       # connection-disabled: false

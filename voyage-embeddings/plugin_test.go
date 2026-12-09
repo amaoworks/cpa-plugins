@@ -120,6 +120,54 @@ func TestConfiguredModelsRegisterAndRoute(t *testing.T) {
 	}
 }
 
+func TestManagementConnectionSettings(t *testing.T) {
+	var plugin voyagePlugin
+	raw, err := json.Marshal(map[string][]byte{
+		"config_yaml": []byte("api-key: fixture-saved-key\nbase-url: https://relay.example/v1/\nmodels: [voyage-4-lite]"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := plugin.dispatch("plugin.register", raw, nil); !result.OK {
+		t.Fatal(result.Error)
+	}
+	call := func(method, path, body string, send sendHTTP) managementResponse {
+		t.Helper()
+		raw, err := json.Marshal(managementRequest{Method: method, Path: path, Body: []byte(body), HostCallbackID: "callback"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := plugin.dispatch("management.handle", raw, send)
+		if !result.OK {
+			t.Fatal(result.Error)
+		}
+		return result.Result.(managementResponse)
+	}
+	settings := call(http.MethodGet, managementPath+"/settings-status", "", nil)
+	if settings.StatusCode != http.StatusOK || strings.Contains(string(settings.Body), "fixture-saved-key") ||
+		!strings.Contains(string(settings.Body), `"base_url":"https://relay.example/v1"`) {
+		t.Fatalf("unexpected settings: %s", settings.Body)
+	}
+	rejected := call(http.MethodPost, managementPath+"/test-connection", `{"base_url":"https://other.example/v1"}`, nil)
+	if rejected.StatusCode != http.StatusBadRequest {
+		t.Fatal("saved API key could be sent to a different base URL")
+	}
+	blocked := call(http.MethodPost, managementPath+"/test-connection", `{"base_url":"https://relay.example/v1/embeddings"}`, nil)
+	if blocked.StatusCode != http.StatusBadRequest {
+		t.Fatal("test accepted an embeddings URL instead of a base URL")
+	}
+	probed := call(http.MethodPost, managementPath+"/test-connection", `{"model":"voyage-4-lite"}`, func(req httpRequest) (httpResponse, error) {
+		if req.URL != "https://relay.example/v1/embeddings" || req.Headers.Get("Authorization") != "Bearer fixture-saved-key" ||
+			req.HostCallbackID != "callback" || !strings.Contains(string(req.Body), `"model":"voyage-4-lite"`) {
+			t.Fatalf("unexpected probe request: %s", req.URL)
+		}
+		return httpResponse{StatusCode: http.StatusOK, Body: []byte(`{"data":[{"embedding":[0.12,-0.04]}]}`)}, nil
+	})
+	if probed.StatusCode != http.StatusOK || !strings.Contains(string(probed.Body), `"dimensions":2`) {
+		t.Fatalf("unexpected probe response: %s", probed.Body)
+	}
+}
+
 func TestResponsesExecution(t *testing.T) {
 	var plugin voyagePlugin
 	t.Setenv("VOYAGE_API_KEY", "test-key")

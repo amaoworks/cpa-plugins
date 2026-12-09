@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voyage Embeddings</title>
+  <link rel="stylesheet" href="/v0/resource/plugins/voyage-embeddings/settings.css">
+  <script defer src="/v0/resource/plugins/voyage-embeddings/settings.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Voyage Embeddings</h1>
+    <form id="settings" hidden>
+      <section aria-labelledby="connection-heading">
+        <h2 id="connection-heading">连接</h2>
+        <div class="field">
+          <label for="base-url">远端地址 (Base URL)</label>
+          <input id="base-url" type="url" placeholder="https://api.voyageai.com/v1" required spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="api-key">Voyage API 密钥</label>
+          <input id="api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="输入上游 API 密钥">
+        </div>
+        <label class="switch"><input id="disabled" type="checkbox"> 停用连接</label>
+      </section>
+
+      <section aria-labelledby="models-heading">
+        <h2 id="models-heading">文本嵌入模型</h2>
+        <div class="add-model">
+          <div class="field">
+            <label for="model">添加模型</label>
+            <input id="model" list="presets" placeholder="选择预设或输入模型名" spellcheck="false">
+            <datalist id="presets">
+              <option value="voyage-4"></option>
+              <option value="voyage-4-large"></option>
+              <option value="voyage-4-lite"></option>
+              <option value="voyage-code-4"></option>
+              <option value="voyage-finance-2"></option>
+              <option value="voyage-law-2"></option>
+            </datalist>
+          </div>
+          <button id="add" type="button">添加</button>
+        </div>
+        <ul id="models" aria-label="已配置模型"></ul>
+        <p id="default-model" class="hint"></p>
+      </section>
+
+      <div class="actions">
+        <button id="test" type="button">测试连接</button>
+        <button id="save" type="submit">保存</button>
+      </div>
+    </form>
+    <p id="status" role="status" aria-live="polite">正在读取配置…</p>
+  </main>
+</body>
+</html>

@@ -20,7 +20,7 @@ const (
 	defaultURL   = "https://api.voyageai.com/v1"
 )
 
-var version = "0.1.2"
+var version = "0.1.3"
 
 type voyagePlugin struct {
 	config atomic.Pointer[voyageConfig]
@@ -28,6 +28,7 @@ type voyagePlugin struct {
 
 type voyageConfig struct {
 	APIKey   string   `yaml:"api-key"`
+	BaseURL  string   `yaml:"base-url"`
 	Models   []string `yaml:"models"`
 	Disabled bool     `yaml:"connection-disabled"`
 }
@@ -110,6 +111,7 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 				"executor_model_scope":    "static",
 				"executor_input_formats":  []string{"responses"},
 				"executor_output_formats": []string{"responses"},
+				"management_api":          true,
 			},
 		})
 	case "model.register":
@@ -143,6 +145,10 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 		return success(map[string]string{"identifier": pluginID})
 	case "executor.execute", "executor.execute_stream":
 		return p.execute(raw, method == "executor.execute_stream", send)
+	case "management.register":
+		return managementRegistration()
+	case "management.handle":
+		return p.handleManagement(raw, send)
 	default:
 		return failure(http.StatusNotImplemented, "unsupported_method", "Unsupported plugin method")
 	}
@@ -157,6 +163,13 @@ func (p *voyagePlugin) configure(raw []byte) *rpcError {
 		return newError(http.StatusBadRequest, "invalid_config", "Invalid Voyage plugin configuration")
 	}
 	config.APIKey = strings.TrimSpace(config.APIKey)
+	if baseURL := strings.TrimSpace(config.BaseURL); baseURL != "" {
+		var err error
+		config.BaseURL, err = normalizeBaseURL(baseURL)
+		if err != nil {
+			return newError(http.StatusBadRequest, "invalid_config", err.Error())
+		}
+	}
 	var models []string
 	seen := map[string]bool{"": true, modelID: true}
 	for _, model := range config.Models {
@@ -220,18 +233,12 @@ func hasChatMessages(raw []byte) bool {
 }
 
 func (config voyageConfig) embed(callbackID, model, text, inputType string, send sendHTTP) (json.RawMessage, int64, *rpcError) {
-	key := config.APIKey
+	key := config.apiKey()
 	if key == "" {
-		key = strings.TrimSpace(os.Getenv("VOYAGE_API_KEY"))
-	}
-	if key == "" {
-		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Enter the Voyage AI API key in API Connections")
+		return nil, 0, newError(http.StatusServiceUnavailable, "voyage_unconfigured", "Set the API key on the Voyage Embeddings plugin page or use VOYAGE_API_KEY")
 	}
 	if model == modelID {
-		model = envOr("VOYAGE_MODEL", defaultModel)
-		if len(config.Models) > 0 {
-			model = config.Models[0]
-		}
+		model = config.defaultModel()
 	}
 	body, _ := json.Marshal(struct {
 		Model      string `json:"model"`
@@ -244,7 +251,7 @@ func (config voyageConfig) embed(callbackID, model, text, inputType string, send
 	})
 	upstream, err := send(httpRequest{
 		HostCallbackID: callbackID, Method: http.MethodPost,
-		URL:     strings.TrimRight(envOr("VOYAGE_BASE_URL", defaultURL), "/") + "/embeddings",
+		URL:     config.baseURL() + "/embeddings",
 		Headers: http.Header{"Authorization": {"Bearer " + key}, "Content-Type": {"application/json"}},
 		Body:    body,
 	})
@@ -288,6 +295,27 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func (config voyageConfig) apiKey() string {
+	if config.APIKey != "" {
+		return config.APIKey
+	}
+	return strings.TrimSpace(os.Getenv("VOYAGE_API_KEY"))
+}
+
+func (config voyageConfig) defaultModel() string {
+	if len(config.Models) > 0 {
+		return config.Models[0]
+	}
+	return envOr("VOYAGE_MODEL", defaultModel)
+}
+
+func (config voyageConfig) baseURL() string {
+	if config.BaseURL != "" {
+		return config.BaseURL
+	}
+	return strings.TrimRight(envOr("VOYAGE_BASE_URL", defaultURL), "/")
 }
 
 func success(result any) envelope { return envelope{OK: true, Result: result} }

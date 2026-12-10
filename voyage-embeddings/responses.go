@@ -26,17 +26,20 @@ func embeddingInput(payload []byte) (text, inputType string, err error) {
 		(len(req.Conversation) != 0 && !bytes.Equal(req.Conversation, []byte("null"))) {
 		return "", "", errors.New("Send a self-contained input for the embedding")
 	}
-	inputType = req.Metadata["voyage_input_type"]
+	if json.Unmarshal(req.Input, &text) != nil {
+		text, err = lastUserMessage(req.Input, "input_text")
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return validateEmbeddingInput(text, req.Metadata["voyage_input_type"])
+}
+
+func validateEmbeddingInput(text, inputType string) (string, string, error) {
 	switch inputType {
 	case "", "query", "document":
 	default:
 		return "", "", errors.New("metadata.voyage_input_type must be query or document")
-	}
-	if json.Unmarshal(req.Input, &text) != nil {
-		text, err = lastUserMessage(req.Input)
-		if err != nil {
-			return "", "", err
-		}
 	}
 	if strings.TrimSpace(text) == "" {
 		return "", "", errors.New("input must contain non-empty user text")
@@ -44,14 +47,14 @@ func embeddingInput(payload []byte) (text, inputType string, err error) {
 	return text, inputType, nil
 }
 
-func lastUserMessage(input json.RawMessage) (string, error) {
+func lastUserMessage(input json.RawMessage, partType string) (string, error) {
 	var items []struct {
 		Type    string          `json:"type"`
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(input, &items); err != nil {
-		return "", errors.New("input must be a string or a Responses message array")
+		return "", errors.New("Expected a message array")
 	}
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
@@ -67,12 +70,12 @@ func lastUserMessage(input json.RawMessage) (string, error) {
 			Text string `json:"text"`
 		}
 		if err := json.Unmarshal(item.Content, &parts); err != nil {
-			return "", errors.New("User content must be a string or input_text parts")
+			return "", fmt.Errorf("User content must be a string or %s parts", partType)
 		}
 		texts := make([]string, 0, len(parts))
 		for _, part := range parts {
-			if part.Type != "input_text" {
-				return "", errors.New("User content supports input_text parts only")
+			if part.Type != partType {
+				return "", fmt.Errorf("User content supports %s parts only", partType)
 			}
 			texts = append(texts, part.Text)
 		}
@@ -121,8 +124,7 @@ type response struct {
 	Store             bool              `json:"store"`
 }
 
-func newResponse(model string, vector json.RawMessage, tokens int64) response {
-	text := fmt.Sprintf(`{"embedding":%s}`, vector)
+func newResponse(model, text string, tokens int64) response {
 	return response{
 		ID: "resp_" + strings.ToLower(rand.Text()), Object: "response", CreatedAt: time.Now().Unix(),
 		Model: model, Status: "completed",

@@ -20,7 +20,7 @@ const (
 	defaultURL   = "https://api.voyageai.com/v1"
 )
 
-var version = "0.1.3"
+var version = "0.1.4"
 
 type voyagePlugin struct {
 	config atomic.Pointer[voyageConfig]
@@ -109,8 +109,8 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 				"model_router":            true,
 				"executor":                true,
 				"executor_model_scope":    "static",
-				"executor_input_formats":  []string{"responses"},
-				"executor_output_formats": []string{"responses"},
+				"executor_input_formats":  []string{"responses", "chat-completions"},
+				"executor_output_formats": []string{"responses", "chat-completions"},
 				"management_api":          true,
 			},
 		})
@@ -137,7 +137,8 @@ func (p *voyagePlugin) dispatch(method string, raw []byte, send sendHTTP) envelo
 			SourceFormat   string
 			Alt            string
 		}
-		if json.Unmarshal(raw, &req) == nil && responsesFormat(req.SourceFormat) && req.Alt == "" && p.settings().canServe(req.RequestedModel) {
+		if json.Unmarshal(raw, &req) == nil && req.Alt == "" && p.settings().canServe(req.RequestedModel) &&
+			(responsesFormat(req.SourceFormat) || chatFormat(req.SourceFormat)) {
 			return success(map[string]any{"Handled": true, "TargetKind": "self"})
 		}
 		return success(map[string]bool{"Handled": false})
@@ -193,14 +194,21 @@ func (p *voyagePlugin) execute(raw []byte, stream bool, send sendHTTP) envelope 
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return failure(http.StatusBadRequest, "invalid_request", "Invalid executor request")
 	}
-	if !responsesFormat(req.SourceFormat) || !responsesFormat(req.Format) || hasChatMessages(req.OriginalRequest) {
-		return failure(http.StatusBadRequest, "unsupported_format", "Use /v1/responses for voyage-embed")
+	isChat := chatFormat(req.SourceFormat) && chatFormat(req.Format)
+	isResponses := responsesFormat(req.SourceFormat) && responsesFormat(req.Format) && !hasChatMessages(req.OriginalRequest)
+	if !isChat && !isResponses {
+		return failure(http.StatusBadRequest, "unsupported_format", "Use /v1/responses or /v1/chat/completions for Voyage embeddings")
 	}
 	config := p.settings()
 	if !config.canServe(req.Model) {
 		return failure(http.StatusNotFound, "model_not_found", "The requested Voyage model is not configured")
 	}
-	text, inputType, err := embeddingInput(req.Payload)
+	input := embeddingInput
+	var chat chatRequest
+	if isChat {
+		input = chat.readEmbeddingInput
+	}
+	text, inputType, err := input(req.Payload)
 	if err != nil {
 		return failure(http.StatusBadRequest, "invalid_input", err.Error())
 	}
@@ -208,23 +216,42 @@ func (p *voyagePlugin) execute(raw []byte, stream bool, send sendHTTP) envelope 
 	if embedErr != nil {
 		return envelope{Error: embedErr}
 	}
-	result := newResponse(req.Model, vector, tokens)
-	if stream {
-		response, err := result.stream()
-		if err == nil {
-			return success(response)
+	content := fmt.Sprintf(`{"embedding":%s}`, vector)
+	if isChat {
+		result := newChatCompletion(req.Model, content, tokens)
+		if stream {
+			return executorStream(result.stream(chat.StreamOptions.IncludeUsage))
 		}
-	} else {
-		payload, err := json.Marshal(result)
-		if err == nil {
-			return success(executorResponse{Payload: payload, Headers: http.Header{"Content-Type": {"application/json"}}})
-		}
+		return executorJSON(result)
 	}
-	return failure(http.StatusInternalServerError, "serialization_error", "Could not encode the embedding response")
+	result := newResponse(req.Model, content, tokens)
+	if stream {
+		return executorStream(result.stream())
+	}
+	return executorJSON(result)
+}
+
+func executorJSON(result any) envelope {
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return failure(http.StatusInternalServerError, "serialization_error", "Could not encode the embedding response")
+	}
+	return success(executorResponse{Payload: payload, Headers: http.Header{"Content-Type": {"application/json"}}})
+}
+
+func executorStream(result streamResponse, err error) envelope {
+	if err != nil {
+		return failure(http.StatusInternalServerError, "serialization_error", "Could not encode the embedding response")
+	}
+	return success(result)
 }
 
 func responsesFormat(format string) bool {
 	return format == "openai-response" || format == "responses"
+}
+
+func chatFormat(format string) bool {
+	return format == "openai" || format == "chat-completions"
 }
 
 func hasChatMessages(raw []byte) bool {

@@ -1,6 +1,6 @@
 # Voyage Embeddings for CLIProxyAPI
 
-通过 CLIProxyAPI 的 `POST /v1/responses` 调用 Voyage AI 文本嵌入。请求使用模型别名 `voyage-embed`，返回的 `output_text` 是一个 JSON 字符串，例如 `{"embedding":[0.12,-0.04]}`。流式调用会在 Voyage 返回完整向量后发送 Responses SSE 事件。
+通过 CLIProxyAPI 的 `POST /v1/responses` 或 `POST /v1/chat/completions` 调用 Voyage AI 文本嵌入。两个接口都支持 `voyage-embed` 或已配置的模型名，返回内容是一个 JSON 字符串，例如 `{"embedding":[0.12,-0.04]}`。
 
 ## 从仓库源安装
 
@@ -22,6 +22,8 @@
 
 ## 调用
 
+### OpenAI Responses
+
 ```sh
 curl -sS http://127.0.0.1:8317/v1/responses \
   -H "Authorization: Bearer $CLIPROXY_API_KEY" \
@@ -30,4 +32,20 @@ curl -sS http://127.0.0.1:8317/v1/responses \
   | jq '.output[0].content[0].text | fromjson | .embedding'
 ```
 
-`input` 可以是字符串，也可以是 Responses 消息数组。数组中只嵌入最后一条用户消息，多段 `input_text` 用换行连接。`metadata.voyage_input_type` 可省略，也可传 `query` 或 `document`。需要 SSE 时加上 `"stream":true` 并使用 `curl -N`。插件只处理当前请求中的文本，不使用已存储的 Responses、工具调用或多模态输入。
+`input` 可以是字符串，也可以是 Responses 消息数组。数组中只嵌入最后一条用户消息，多段 `input_text` 用换行连接。请在当前请求里提供需要嵌入的文本。
+
+### OpenAI Chat Completions
+
+从插件 `v0.1.4` 起支持此接口。
+
+```sh
+curl -sS http://127.0.0.1:8317/v1/chat/completions \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"voyage-embed","messages":[{"role":"user","content":"语义检索怎么用？"}],"metadata":{"voyage_input_type":"query"}}' \
+  | jq '.choices[0].message.content | fromjson | .embedding'
+```
+
+Chat 格式会嵌入最后一条用户消息，`content` 支持字符串或 `type: "text"` 的文本段数组。Chat 流式响应通过 `choices[0].delta.content` 返回向量字符串。加上 `"stream_options":{"include_usage":true}` 可在流末尾获取用量。
+
+两个接口均可使用 `metadata.voyage_input_type` 指定 `query` 或 `document`。需要 SSE 时加上 `"stream":true` 并使用 `curl -N`。Voyage 返回完整向量后，插件才发送 SSE 事件。

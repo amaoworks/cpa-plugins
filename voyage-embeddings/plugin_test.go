@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
+func TestModelRouteClaimsSupportedVoyageFormats(t *testing.T) {
 	var plugin voyagePlugin
 	for _, test := range []struct {
 		request string
@@ -16,7 +16,10 @@ func TestModelRouteClaimsOnlyVoyageResponses(t *testing.T) {
 	}{
 		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai-response"}`, true},
 		{`{"RequestedModel":"other","SourceFormat":"openai-response"}`, false},
-		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai"}`, false},
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai"}`, true},
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"chat-completions"}`, true},
+		{`{"RequestedModel":"voyage-embed","SourceFormat":"anthropic"}`, false},
+		{`{"RequestedModel":"other","SourceFormat":"openai"}`, false},
 		{`{"RequestedModel":"voyage-embed","SourceFormat":"openai-response","Alt":"responses/compact"}`, false},
 	} {
 		result := plugin.dispatch("model.route", []byte(test.request), nil)
@@ -238,6 +241,86 @@ func TestResponsesExecution(t *testing.T) {
 	}
 	if !delta || !completed {
 		t.Fatal("stream must contain the vector delta and completed response")
+	}
+}
+
+func TestChatCompletionsExecution(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "test-key")
+	t.Setenv("VOYAGE_MODEL", "voyage-4")
+	var plugin voyagePlugin
+	const payload = `{
+		"messages":[
+			{"role":"user","content":"old query"},
+			{"role":"assistant","content":"old result"},
+			{"role":"user","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}
+		],
+		"metadata":{"voyage_input_type":"document"},
+		"stream_options":{"include_usage":true}
+	}`
+	raw, err := json.Marshal(executorRequest{Model: modelID, Format: "openai", SourceFormat: "openai", Payload: []byte(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := func(req httpRequest) (httpResponse, error) {
+		const want = `{"model":"voyage-4","input":"first\nsecond","input_type":"document","truncation":false}`
+		if string(req.Body) != want {
+			t.Fatalf("Voyage request = %s, want %s", req.Body, want)
+		}
+		return httpResponse{StatusCode: 200, Body: []byte(`{"data":[{"embedding":[0.12,-0.04]}],"usage":{"total_tokens":4}}`)}, nil
+	}
+	const wantContent = `{"embedding":[0.12,-0.04]}`
+	result := plugin.dispatch("executor.execute", raw, upstream)
+	if !result.OK {
+		t.Fatal(result.Error)
+	}
+	var completion chatCompletion
+	if err := json.Unmarshal(result.Result.(executorResponse).Payload, &completion); err != nil {
+		t.Fatal(err)
+	}
+	if completion.Object != "chat.completion" || completion.Model != modelID || len(completion.Choices) != 1 ||
+		completion.Choices[0].Message == nil || *completion.Choices[0].Message != (chatMessage{Role: "assistant", Content: wantContent}) ||
+		completion.Choices[0].FinishReason == nil || *completion.Choices[0].FinishReason != "stop" ||
+		completion.Usage == nil || *completion.Usage != (chatUsage{PromptTokens: 4, TotalTokens: 4}) {
+		t.Fatalf("unexpected chat completion: %+v", completion)
+	}
+	result = plugin.dispatch("executor.execute_stream", raw, upstream)
+	if !result.OK {
+		t.Fatal(result.Error)
+	}
+	chunks := result.Result.(streamResponse).Chunks
+	if len(chunks) != 4 {
+		t.Fatalf("got %d chunks, want role, content, stop and usage chunks", len(chunks))
+	}
+	var frames [4]chatCompletion
+	for i, chunk := range chunks {
+		if err := json.Unmarshal(chunk.Payload, &frames[i]); err != nil {
+			t.Fatal(err)
+		}
+		if frames[i].Object != "chat.completion.chunk" || frames[i].Model != modelID || frames[i].ID != frames[0].ID {
+			t.Fatalf("unexpected stream metadata: %+v", frames[i])
+		}
+		if i < 3 && !bytes.Contains(chunk.Payload, []byte(`"usage":null`)) {
+			t.Fatalf("expected null usage before final chunk: %s", chunk.Payload)
+		}
+	}
+	if frames[0].Choices[0].Delta.Role != "assistant" || frames[0].Choices[0].FinishReason != nil ||
+		frames[1].Choices[0].Delta.Content != wantContent || frames[2].Choices[0].FinishReason == nil ||
+		*frames[2].Choices[0].FinishReason != "stop" || len(frames[3].Choices) != 0 ||
+		frames[3].Usage == nil || frames[3].Usage.TotalTokens != 4 {
+		t.Fatalf("unexpected chat stream: %+v", frames)
+	}
+}
+
+func TestChatCompletionsRejectsUnsupportedInput(t *testing.T) {
+	for _, payload := range []string{
+		`{"messages":[{"role":"system","content":"instructions"}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url"}]}]}`,
+		`{"messages":[{"role":"user","content":"query"}],"n":2}`,
+	} {
+		var req chatRequest
+		if _, _, err := req.readEmbeddingInput([]byte(payload)); err == nil {
+			t.Errorf("accepted invalid request %s", payload)
+		}
 	}
 }
 
